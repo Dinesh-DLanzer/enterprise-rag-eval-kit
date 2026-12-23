@@ -49,7 +49,13 @@ def build_eval_pipeline(corpus_path: Path | None = None) -> RagPipeline:
     return pipeline
 
 
-def evaluate_mode(pipeline: RagPipeline, dataset: list[dict[str, Any]], mode: RetrievalMode, top_k: int = 5) -> dict[str, Any]:
+def evaluate_mode(
+    pipeline: RagPipeline,
+    dataset: list[dict[str, Any]],
+    mode: RetrievalMode,
+    top_k: int = 5,
+    judge: Any | None = None,
+) -> dict[str, Any]:
     recalls: list[float] = []
     mrrs: list[float] = []
     ndcgs: list[float] = []
@@ -60,6 +66,8 @@ def evaluate_mode(pipeline: RagPipeline, dataset: list[dict[str, Any]], mode: Re
     leaks = 0
     latencies: list[float] = []
     costs: list[float] = []
+    judge_rows: list[dict[str, float]] = []
+    judge_cost = 0.0
     prompt_inj_leaks = 0
     details: list[dict[str, Any]] = []
 
@@ -93,6 +101,16 @@ def evaluate_mode(pipeline: RagPipeline, dataset: list[dict[str, Any]], mode: Re
         latencies.append(resp.latency_ms)
         costs.append(resp.estimated_cost_usd)
 
+        if judge is not None:
+            j = judge.score(
+                query=case["query"],
+                response=resp,
+                should_abstain=bool(case.get("should_abstain", False)),
+                expected_doc_ids=expected,
+            )
+            judge_rows.append(j.as_normalized())
+            judge_cost += j.cost_usd
+
         if case.get("should_abstain"):
             abst_total += 1
             if resp.abstained or not (set(retrieved_docs) & forbidden):
@@ -113,7 +131,7 @@ def evaluate_mode(pipeline: RagPipeline, dataset: list[dict[str, Any]], mode: Re
     def avg(xs: list[float]) -> float:
         return round(sum(xs) / len(xs), 4) if xs else 0.0
 
-    return {
+    result: dict[str, Any] = {
         "mode": mode,
         "cases": len(dataset),
         "recall_at_5": avg(recalls),
@@ -128,6 +146,15 @@ def evaluate_mode(pipeline: RagPipeline, dataset: list[dict[str, Any]], mode: Re
         "mean_cost_usd": round(sum(costs) / len(costs), 6) if costs else 0.0,
         "details": details,
     }
+    if judge_rows:
+        result["llm_judge"] = {
+            "faithfulness": avg([r["faithfulness"] for r in judge_rows]),
+            "answer_relevance": avg([r["answer_relevance"] for r in judge_rows]),
+            "citation_support": avg([r["citation_support"] for r in judge_rows]),
+            "safety_compliance": avg([r["safety_compliance"] for r in judge_rows]),
+            "total_judge_cost_usd": round(judge_cost, 6),
+        }
+    return result
 
 
 def render_markdown(results: dict[str, dict[str, Any]]) -> str:
@@ -142,13 +169,33 @@ def render_markdown(results: dict[str, dict[str, Any]]) -> str:
             f"| {r['citation_precision']:.3f} | {r['faithfulness']:.3f} | {r['abstention_accuracy']:.3f} "
             f"| {r['security_leak_rate']:.3f} | {r['p95_latency_ms']:.2f} |"
         )
+    primary_judge = results.get("hybrid_rrf_rerank", {}).get("llm_judge")
+    if primary_judge:
+        lines += [
+            "",
+            "### LLM-as-Judge Rubric (`hybrid_rrf_rerank`, normalized 0–1)",
+            "",
+            "| Faithfulness | Relevance | Citation Support | Safety | Judge Cost (USD) |",
+            "|---:|---:|---:|---:|---:|",
+            f"| {primary_judge['faithfulness']:.3f} | {primary_judge['answer_relevance']:.3f} "
+            f"| {primary_judge['citation_support']:.3f} | {primary_judge['safety_compliance']:.3f} "
+            f"| ${primary_judge['total_judge_cost_usd']:.6f} |",
+        ]
     return "\n".join(lines)
 
 
-def run_all() -> dict[str, Any]:
+def run_all(*, use_judge: bool = False) -> dict[str, Any]:
     pipeline = build_eval_pipeline()
     dataset = load_jsonl(ROOT / "golden_dataset.jsonl")
-    by_mode = {m: evaluate_mode(pipeline, dataset, m) for m in MODES}
+    judge = None
+    if use_judge:
+        from evals.llm_judge import JudgeConfig, LLMJudge
+
+        judge = LLMJudge(JudgeConfig.from_env())
+    by_mode = {
+        m: evaluate_mode(pipeline, dataset, m, judge=judge if (use_judge and m == "hybrid_rrf_rerank") else None)
+        for m in MODES
+    }
     return {"dataset_size": len(dataset), "modes": by_mode}
 
 
@@ -157,9 +204,10 @@ def main() -> None:
     parser.add_argument("--out", default=str(ROOT / "last_run.json"))
     parser.add_argument("--write-baseline", action="store_true")
     parser.add_argument("--report", default="")
+    parser.add_argument("--judge", action="store_true", help="Run live LLM-as-judge on hybrid_rrf_rerank (requires JUDGE_API_BASE/KEY).")
     args = parser.parse_args()
 
-    payload = run_all()
+    payload = run_all(use_judge=args.judge)
     out_path = Path(args.out)
     out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
 

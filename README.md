@@ -63,6 +63,10 @@ ruff check src evals tests
 pytest -v
 python -m evals.runner --out evals/last_run.json --report evals/report.md
 python -m evals.gate --current evals/last_run.json --baseline evals/baseline.json
+
+# Optional: run calibrated live LLM-as-judge rubric (OpenAI / OpenRouter / OmniLLM-Gateway / vLLM)
+JUDGE_API_BASE=http://127.0.0.1:4000/v1 JUDGE_API_KEY=... JUDGE_MODEL=gpt-4o-mini \
+  python -m evals.runner --judge --out evals/last_run.json --report evals/report.md
 ```
 
 ### 2. Run Real `pgvector` + `FORCE RLS` Integration Test
@@ -123,7 +127,7 @@ Every push and PR to `main` runs:
 ## Limitations & Next Extensions
 - Offline benchmark uses a deterministic hashing embedder and extractive generator; real production evals should add a **calibrated LLM-as-judge** rubric and domain-specific golden sets.
 - `LexicalCrossReranker` is a fast zero-dependency baseline; swap the `Reranker` protocol for a hosted or local cross-encoder (Cohere Rerank, BGE-reranker) in live deployments.
-- Next companion repo: **`vpc-deploy-blueprint`** (Terraform BYOC private VPC, managed Postgres, Secrets Manager, and private LLM gateway routing).
+- Companion repo: **[vpc-deploy-blueprint](https://github.com/Dinesh-DLanzer/vpc-deploy-blueprint)** (Terraform zero-trust AWS BYOC VPC, managed Postgres, Secrets Manager, and private LLM gateway routing).
 
 ## License
 MIT — see [LICENSE](LICENSE).
