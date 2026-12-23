@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-test-and-eval:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: rag_admin
+          POSTGRES_PASSWORD: ci_admin_password
+          POSTGRES_DB: ragkit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U rag_admin -d ragkit"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      ADMIN_DATABASE_URL: postgresql://rag_admin:ci_admin_password@127.0.0.1:5432/ragkit
+      DATABASE_URL: postgresql://rag_app:rag_app_dev_only@127.0.0.1:5432/ragkit
+      REQUIRE_PGVECTOR: "1"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install package + dev dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Lint (ruff)
+        run: ruff check src evals tests
+
+      - name: Apply pgvector + FORCE RLS schema
+        run: |
+          python -c "
+          import os, pathlib, psycopg
+          sql = pathlib.Path('sql/001_init.sql').read_text(encoding='utf-8')
+          with psycopg.connect(os.environ['ADMIN_DATABASE_URL'], autocommit=True) as conn:
+              conn.execute(sql)
+          print('Schema + FORCE RLS applied.')
+          "
+
+      - name: Run unit, API & real pgvector FORCE RLS tests
+        run: pytest -v
+
+      - name: Run golden eval benchmark + CI regression gate
+        run: |
+          python -m evals.runner --out evals/last_run.json --report evals/report.md
+          cat evals/report.md >> "$GITHUB_STEP_SUMMARY"
+          python -m evals.gate --current evals/last_run.json --baseline evals/baseline.json

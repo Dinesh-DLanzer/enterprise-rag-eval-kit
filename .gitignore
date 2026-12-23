@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Environment & secrets (NEVER commit)
+.env
+.env.local
+*.pem
+*.key
+
+# Eval run outputs (baseline.json IS committed)
+evals/last_run.json
+evals/report.md
+
+# OS / IDE
+.DS_Store
+.vscode/
